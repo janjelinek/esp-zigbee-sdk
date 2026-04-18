@@ -70,7 +70,10 @@ static const char *TAG = "ESP_ZB_AIR_QUALITY";
 #define SENSOR_POLL_INTERVAL_MS              30000
 #define AHT21_MEASURE_DELAY_MS               100
 #define ENS160_BOOT_DELAY_MS                 250
-#define TEMPERATURE_OFFSET_C                 (-7.3f)
+#define TEMPERATURE_OFFSET_C                 (-3.7f)
+#define CO2_REPORT_MIN_INTERVAL_S            5
+#define CO2_REPORT_MAX_INTERVAL_S            30
+#define CO2_REPORT_DELTA_PPM                 1.0f
 
 typedef struct {
     float temperature_c;
@@ -324,6 +327,23 @@ static void update_air_quality_leds(const air_quality_sample_t *sample)
     }
 }
 
+static void report_attribute_to_coordinator(uint8_t endpoint, uint16_t cluster_id, uint16_t attr_id)
+{
+    esp_zb_zcl_report_attr_cmd_t report_attr_cmd = {0};
+
+    report_attr_cmd.address_mode = ESP_ZB_APS_ADDR_MODE_16_ENDP_PRESENT;
+    report_attr_cmd.zcl_basic_cmd.dst_addr_u.addr_short = 0x0000;
+    report_attr_cmd.zcl_basic_cmd.dst_endpoint = 1;
+    report_attr_cmd.zcl_basic_cmd.src_endpoint = endpoint;
+    report_attr_cmd.direction = ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI;
+    report_attr_cmd.clusterID = cluster_id;
+    report_attr_cmd.attributeID = attr_id;
+
+    esp_zb_lock_acquire(portMAX_DELAY);
+    esp_zb_zcl_report_attr_cmd_req(&report_attr_cmd);
+    esp_zb_lock_release();
+}
+
 static void update_zigbee_measurements(const air_quality_sample_t *sample)
 {
     s_temperature_zcl = zb_temperature_to_s16(sample->temperature_c);
@@ -345,6 +365,9 @@ static void update_zigbee_measurements(const air_quality_sample_t *sample)
                                  ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ESP_ZB_ZCL_ATTR_ANALOG_INPUT_PRESENT_VALUE_ID,
                                  &s_tvoc_ppb, false);
     esp_zb_lock_release();
+
+    report_attribute_to_coordinator(AIR_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_CARBON_DIOXIDE_MEASUREMENT,
+                                    ESP_ZB_ZCL_ATTR_CARBON_DIOXIDE_MEASUREMENT_MEASURED_VALUE_ID);
 }
 
 static void sensor_task(void *pvParameters)
@@ -450,18 +473,19 @@ static esp_err_t hardware_init_once(void)
     return ESP_OK;
 }
 
-static void configure_reporting(uint8_t endpoint, uint16_t cluster_id, uint16_t attr_id, union esp_zb_zcl_attr_var_u delta)
+static void configure_reporting(uint8_t endpoint, uint16_t cluster_id, uint16_t attr_id,
+                                union esp_zb_zcl_attr_var_u delta, uint16_t min_interval, uint16_t max_interval)
 {
     esp_zb_zcl_reporting_info_t reporting_info = {
-        .direction = ESP_ZB_ZCL_CMD_DIRECTION_TO_SRV,
+        .direction = ESP_ZB_ZCL_CMD_DIRECTION_TO_CLI,
         .ep = endpoint,
         .cluster_id = cluster_id,
         .cluster_role = ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
         .dst.profile_id = ESP_ZB_AF_HA_PROFILE_ID,
-        .u.send_info.min_interval = 5,
-        .u.send_info.max_interval = 300,
-        .u.send_info.def_min_interval = 5,
-        .u.send_info.def_max_interval = 300,
+        .u.send_info.min_interval = min_interval,
+        .u.send_info.max_interval = max_interval,
+        .u.send_info.def_min_interval = min_interval,
+        .u.send_info.def_max_interval = max_interval,
         .u.send_info.delta = delta,
         .attr_id = attr_id,
         .manuf_code = ESP_ZB_ZCL_ATTR_NON_MANUFACTURER_SPECIFIC,
@@ -656,13 +680,18 @@ static void esp_zb_task(void *pvParameters)
     esp_zb_device_register(tvoc_sensor_ep_create(TVOC_SENSOR_ENDPOINT));
 
     delta.s16 = 50;
-    configure_reporting(AIR_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT, ESP_ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_ID, delta);
+    configure_reporting(AIR_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT,
+                        ESP_ZB_ZCL_ATTR_TEMP_MEASUREMENT_VALUE_ID, delta, 5, 300);
     delta.u16 = 100;
-    configure_reporting(AIR_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT, ESP_ZB_ZCL_ATTR_REL_HUMIDITY_MEASUREMENT_VALUE_ID, delta);
-    delta.f32 = 0.0001f;
-    configure_reporting(AIR_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_CARBON_DIOXIDE_MEASUREMENT, ESP_ZB_ZCL_ATTR_CARBON_DIOXIDE_MEASUREMENT_MEASURED_VALUE_ID, delta);
+    configure_reporting(AIR_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT,
+                        ESP_ZB_ZCL_ATTR_REL_HUMIDITY_MEASUREMENT_VALUE_ID, delta, 5, 300);
+    delta.f32 = CO2_REPORT_DELTA_PPM / 1000000.0f;
+    configure_reporting(AIR_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_CARBON_DIOXIDE_MEASUREMENT,
+                        ESP_ZB_ZCL_ATTR_CARBON_DIOXIDE_MEASUREMENT_MEASURED_VALUE_ID, delta,
+                        CO2_REPORT_MIN_INTERVAL_S, CO2_REPORT_MAX_INTERVAL_S);
     delta.f32 = 10.0f;
-    configure_reporting(TVOC_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_ANALOG_INPUT, ESP_ZB_ZCL_ATTR_ANALOG_INPUT_PRESENT_VALUE_ID, delta);
+    configure_reporting(TVOC_SENSOR_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_ANALOG_INPUT,
+                        ESP_ZB_ZCL_ATTR_ANALOG_INPUT_PRESENT_VALUE_ID, delta, 5, 300);
 
     esp_zb_set_primary_network_channel_set(ESP_ZB_PRIMARY_CHANNEL_MASK);
     ESP_ERROR_CHECK(esp_zb_start(false));
