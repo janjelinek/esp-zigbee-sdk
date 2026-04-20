@@ -3,6 +3,7 @@ import * as reporting from 'zigbee-herdsman-converters/lib/reporting';
 
 const e = exposes.presets;
 const ea = exposes.access;
+const logPrefix = '[ENS160_AQ]';
 
 const fzLocal = {
     temperature: {
@@ -38,7 +39,8 @@ const fzLocal = {
     tvoc: {
         cluster: 'genAnalogInput',
         type: ['attributeReport', 'readResponse'],
-        convert: (model, msg) => {
+        convert: (model, msg, publish, options, meta) => {
+            console.log(`${logPrefix} TVOC message endpoint=${msg.endpoint.ID} data=${JSON.stringify(msg.data)}`);
             if (msg.endpoint.ID !== 2 || msg.data.presentValue === undefined || Number.isNaN(msg.data.presentValue)) {
                 return;
             }
@@ -68,6 +70,31 @@ export default {
 
         await reporting.bind(endpoint1, coordinatorEndpoint, ['msTemperatureMeasurement', 'msRelativeHumidity', 'msCO2']);
         await reporting.bind(endpoint2, coordinatorEndpoint, ['genAnalogInput']);
+
+        await endpoint1.configureReporting('msTemperatureMeasurement', [{
+            attribute: 'measuredValue',
+            minimumReportInterval: 10,
+            maximumReportInterval: 3600,
+            reportableChange: 50,
+        }]);
+        await endpoint1.configureReporting('msRelativeHumidity', [{
+            attribute: 'measuredValue',
+            minimumReportInterval: 10,
+            maximumReportInterval: 3600,
+            reportableChange: 100,
+        }]);
+        await endpoint1.configureReporting('msCO2', [{
+            attribute: 'measuredValue',
+            minimumReportInterval: 10,
+            maximumReportInterval: 3600,
+            reportableChange: 0.00005,
+        }]);
+        await endpoint2.configureReporting('genAnalogInput', [{
+            attribute: 'presentValue',
+            minimumReportInterval: 10,
+            maximumReportInterval: 3600,
+            reportableChange: 10,
+        }]);
 
         await endpoint1.read('msTemperatureMeasurement', ['measuredValue']);
         await endpoint1.read('msRelativeHumidity', ['measuredValue']);

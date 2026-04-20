@@ -67,9 +67,11 @@ static const char *TAG = "ESP_ZB_AIR_QUALITY";
 #define ENS160_OPMODE_IDLE                   0x01
 #define ENS160_OPMODE_STANDARD               0x02
 
-#define SENSOR_POLL_INTERVAL_MS              30000
+#define SENSOR_POLL_INTERVAL_MS              10000
 #define AHT21_MEASURE_DELAY_MS               100
 #define ENS160_BOOT_DELAY_MS                 250
+#define NETWORK_STATUS_BLINK_INTERVAL_MS     5000
+#define NETWORK_STATUS_BLINK_DURATION_MS     150
 #define TEMPERATURE_OFFSET_C                 (-3.7f)
 #define CO2_REPORT_MIN_INTERVAL_S            5
 #define CO2_REPORT_MAX_INTERVAL_S            30
@@ -88,6 +90,9 @@ static TaskHandle_t s_sensor_task = NULL;
 static uint8_t s_ens160_i2c_addr = 0x53;
 static bool s_aht21_detected = false;
 static volatile bool s_network_joined = false;
+static bool s_led_green = false;
+static bool s_led_yellow = false;
+static bool s_led_red = false;
 static int16_t s_temperature_zcl = ESP_ZB_ZCL_TEMP_MEASUREMENT_MEASURED_VALUE_DEFAULT;
 static uint16_t s_humidity_zcl = ESP_ZB_ZCL_REL_HUMIDITY_MEASUREMENT_MEASURED_VALUE_DEFAULT;
 static float s_co2_zcl = ESP_ZB_ZCL_CARBON_DIOXIDE_MEASUREMENT_MEASURED_VALUE_DEFAULT;
@@ -306,6 +311,9 @@ static esp_err_t ens160_read(air_quality_sample_t *sample)
 
 static void leds_set_state(bool green, bool yellow, bool red)
 {
+    s_led_green = green;
+    s_led_yellow = yellow;
+    s_led_red = red;
     gpio_set_level(LED_GREEN_GPIO, green);
     gpio_set_level(LED_YELLOW_GPIO, yellow);
     gpio_set_level(LED_RED_GPIO, red);
@@ -324,6 +332,29 @@ static void update_air_quality_leds(const air_quality_sample_t *sample)
         leds_set_state(false, true, false);
     } else {
         leds_set_state(true, false, false);
+    }
+}
+
+static void network_status_led_task(void *pvParameters)
+{
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(NETWORK_STATUS_BLINK_INTERVAL_MS));
+
+        if (s_network_joined) {
+            continue;
+        }
+
+        bool green = s_led_green;
+        bool yellow = s_led_yellow;
+        bool red = s_led_red;
+
+        gpio_set_level(LED_GREEN_GPIO, 1);
+        gpio_set_level(LED_YELLOW_GPIO, 1);
+        gpio_set_level(LED_RED_GPIO, 1);
+        vTaskDelay(pdMS_TO_TICKS(NETWORK_STATUS_BLINK_DURATION_MS));
+        gpio_set_level(LED_GREEN_GPIO, green);
+        gpio_set_level(LED_YELLOW_GPIO, yellow);
+        gpio_set_level(LED_RED_GPIO, red);
     }
 }
 
@@ -468,6 +499,7 @@ static esp_err_t hardware_init_once(void)
         xTaskCreate(sensor_task, "air_sensor_task", 4096, NULL, 5, &s_sensor_task);
     }
     xTaskCreate(pairing_button_task, "pairing_button_task", 3072, NULL, 5, NULL);
+    xTaskCreate(network_status_led_task, "network_led_task", 2048, NULL, 4, NULL);
 
     initialized = true;
     return ESP_OK;
@@ -707,6 +739,9 @@ void app_main(void)
 
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_zb_platform_config(&config));
+    if (hardware_init_once() != ESP_OK) {
+        ESP_LOGE(TAG, "Hardware initialization failed during app startup");
+    }
 
     xTaskCreate(esp_zb_task, "Zigbee_main", 6144, NULL, 5, NULL);
 }
